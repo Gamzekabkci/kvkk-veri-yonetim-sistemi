@@ -36,6 +36,11 @@ def test_create_invalid_category_raises_exception(service):
     with pytest.raises(InvalidRetentionPolicyError):
         service.create_category("Yanlış Aksiyon", 60, "INVALID_ACTION")
 
+    # Aynı isimle ikinci kategori eklenememeli
+    service.create_category("Tekil Kategori", 60, "DELETE")
+    with pytest.raises(InvalidRetentionPolicyError):
+        service.create_category("Tekil Kategori", 120, "DELETE")
+
 
 def test_privacy_by_design_masking():
     assert mask_name("Gamze Kabakcı") == "Ga*** Ka*****"
@@ -47,6 +52,12 @@ def test_privacy_by_design_masking():
 def test_add_invalid_personal_record_raises_exception(service):
     with pytest.raises(InvalidPersonalDataError):
         service.add_personal_record(category_id=1, owner_name="", sensitive_value="5551112233")
+
+    with pytest.raises(InvalidPersonalDataError):
+        service.add_personal_record(category_id=1, owner_name="12345", sensitive_value="5551112233")
+
+    with pytest.raises(InvalidPersonalDataError):
+        service.add_personal_record(category_id=1, owner_name="Ali Veli", sensitive_value="gecersiz-veri")
 
     with pytest.raises(RecordNotFoundError):
         service.add_personal_record(category_id=9999, owner_name="Ali Veli", sensitive_value="5551112233")

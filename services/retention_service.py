@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timedelta
 from typing import List, Dict, Optional
 from database.db_manager import DatabaseManager
@@ -60,8 +61,26 @@ class RetentionService:
     ) -> str:
         if not owner_name or not owner_name.strip():
             raise InvalidPersonalDataError("Veri sahibi adı boş bırakılamaz.")
+
+        clean_name = owner_name.strip()
+        if len(clean_name) < 2 or any(char.isdigit() for char in clean_name):
+            raise InvalidPersonalDataError("Veri sahibi adı en az 2 harften oluşmalı ve rakam içermemelidir.")
+
         if not sensitive_value or not sensitive_value.strip():
             raise InvalidPersonalDataError("Kişisel veri içeriği boş bırakılamaz.")
+
+        clean_value = sensitive_value.strip()
+        email_pattern = r"^[\w\.-]+@[\w\.-]+\.\w{2,}$"
+        phone_pattern = r"^(\+90|0)?5\d{9}$"
+        tckn_pattern = r"^[1-9]\d{10}$"
+        if not (
+            re.match(email_pattern, clean_value)
+            or re.match(phone_pattern, clean_value.replace(" ", ""))
+            or re.match(tckn_pattern, clean_value)
+        ):
+            raise InvalidPersonalDataError(
+                "Kişisel veri alanı geçerli bir e-posta, cep telefonu (05XXXXXXXXX) veya 11 haneli kimlik numarası olmalıdır."
+            )
 
         with self.db.get_connection() as conn:
             cat = conn.execute("SELECT * FROM data_categories WHERE id = ?", (category_id,)).fetchone()
@@ -79,8 +98,8 @@ class RetentionService:
             """, (
                 record_code,
                 category_id,
-                owner_name.strip(),
-                sensitive_value.strip(),
+                clean_name,
+                clean_value,
                 base_time.strftime(TIME_FORMAT),
                 expires_time.strftime(TIME_FORMAT),
             ))

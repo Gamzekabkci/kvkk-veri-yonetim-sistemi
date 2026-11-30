@@ -156,9 +156,12 @@ def simulate_time():
         simulated_offset_seconds = 0
         flash("Sistem saati gerçek zamana sıfırlandı.", "info")
     else:
-        add_seconds = int(request.form.get("seconds", 0))
-        simulated_offset_seconds += add_seconds
-        flash(f"Demo Simülasyonu: Sistem saati {humanize_duration(add_seconds)} ileri alındı.", "info")
+        try:
+            add_seconds = int(request.form.get("seconds", 0))
+            simulated_offset_seconds += add_seconds
+            flash(f"Demo Simülasyonu: Sistem saati {humanize_duration(add_seconds)} ileri alındı.", "info")
+        except ValueError:
+            flash("Hata: Geçersiz zaman simülasyonu değeri.", "danger")
 
     return redirect(url_for("index"))
 
@@ -181,8 +184,9 @@ def export_logs_csv():
             log.deleted_at,
         ])
 
+    csv_content = "\ufeff" + output.getvalue()
     return Response(
-        output.getvalue(),
+        csv_content,
         mimetype="text/csv; charset=utf-8",
         headers={"Content-Disposition": "attachment; filename=kvkk_imha_denetim_kayitlari.csv"},
     )
