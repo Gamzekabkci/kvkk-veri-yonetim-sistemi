@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KVKK-Guard | Veri Saklama ve İmha Yönetim Sistemi</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body {
+            background-color: #f4f6f9;
+            color: #1e293b;
+            font-size: 0.96rem;
+        }
+        .topbar {
+            background-color: #0f172a;
+            color: #ffffff;
+            padding: 14px 0;
+            border-bottom: 3px solid #2563eb;
+        }
+        .card {
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+        }
+        .card-header {
+            background-color: #ffffff;
+            border-bottom: 1px solid #e2e8f0;
+            font-weight: 700;
+            font-size: 1.02rem;
+            color: #0f172a;
+        }
+        .stat-card {
+            background: #ffffff;
+            border-left: 5px solid #2563eb;
+            padding: 14px 18px;
+            border-radius: 8px;
+            border-top: 1px solid #cbd5e1;
+            border-right: 1px solid #cbd5e1;
+            border-bottom: 1px solid #cbd5e1;
+        }
+        .stat-value {
+            font-size: 1.65rem;
+            font-weight: 800;
+            color: #0f172a;
+        }
+        .stat-label {
+            font-size: 0.85rem;
+            font-weight: 600;
+            color: #475569;
+            text-transform: uppercase;
+        }
+        .table th {
+            background-color: #f1f5f9;
+            color: #0f172a;
+            font-weight: 700;
+            font-size: 0.88rem;
+        }
+        .table td {
+            vertical-align: middle;
+            font-size: 0.92rem;
+        }
+        .code-badge {
+            font-family: monospace;
+            background-color: #e2e8f0;
+            color: #0f172a;
+            padding: 3px 7px;
+            border-radius: 4px;
+            font-weight: 700;
+        }
+    </style>
+</head>
+<body>
+
+<!-- Üst Kontrol Çubuğu -->
+<div class="topbar mb-4">
+    <div class="container-fluid px-4 d-flex flex-wrap justify-content-between align-items-center gap-3">
+        <div>
+            <h4 class="mb-0 fw-bold">KVKK-Guard <span class="badge bg-primary ms-2 fs-6">Privacy by Design</span></h4>
+            <small class="text-light opacity-75">Kişisel Veri Saklama, Otomatik İmha ve Denetim Log Yönetim Sistemi</small>
+        </div>
+
+        <div class="d-flex flex-wrap align-items-center gap-2">
+            <div class="bg-dark border border-secondary rounded px-3 py-1 text-end">
+                <div class="small text-info fw-semibold">Sistem Saati {% if offset_seconds > 0 %}(+{{ offset_seconds | humanize_duration }} simüle){% endif %}</div>
+                <div id="live-system-clock" data-timestamp="{{ current_time }}" class="fw-bold font-monospace">{{ current_time }}</div>
+            </div>
+
+            <!-- Zaman Simülasyonu Butonları -->
+            <form action="{{ url_for('simulate_time') }}" method="POST" class="d-flex gap-1">
+                <input type="hidden" name="action" value="advance">
+                <button type="submit" name="seconds" value="35" class="btn btn-outline-light btn-sm fw-semibold">+35 Sn</button>
+                <button type="submit" name="seconds" value="300" class="btn btn-outline-light btn-sm fw-semibold">+5 Dk</button>
+                <button type="submit" name="seconds" value="31536000" class="btn btn-outline-light btn-sm fw-semibold">+1 Yıl</button>
+            </form>
+
+            {% if offset_seconds > 0 %}
+            <form action="{{ url_for('simulate_time') }}" method="POST">
+                <input type="hidden" name="action" value="reset">
+                <button type="submit" class="btn btn-secondary btn-sm">Sıfırla</button>
+            </form>
+            {% endif %}
+
+            <!-- Otomatik Politika Yürütme Tetikleyicisi -->
+            <form action="{{ url_for('run_policies') }}" method="POST">
+                <button type="submit" class="btn btn-warning fw-bold px-3">
+                    Otomatik İmha Politikalarını Çalıştır
+                </button>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div class="container-fluid px-4 pb-5">
+
+    <!-- Bildirim Mesajları -->
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+            {% for category, message in messages %}
+                <div class="alert alert-{{ category }} alert-dismissible fade show fw-semibold" role="alert">
+                    {{ message }}
+                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                </div>
+            {% endfor %}
+        {% endif %}
+    {% endwith %}
+
+    <!-- Özet İstatistik Kartları -->
+    <div class="row g-3 mb-4">
+        <div class="col-md-3">
+            <div class="stat-card" style="border-left-color: #2563eb;">
+                <div class="stat-label">Veri Sınıfı / Politika</div>
+                <div class="stat-value">{{ stats.total_categories }}</div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="stat-card" style="border-left-color: #16a34a;">
+                <div class="stat-label">Aktif Kişisel Veri</div>
+                <div class="stat-value">{{ stats.active_records }}</div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="stat-card" style="border-left-color: #d97706;">
+                <div class="stat-label">Anonimleştirilen Veri</div>
+                <div class="stat-value">{{ stats.anonymized_records }}</div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="stat-card" style="border-left-color: #dc2626;">
+                <div class="stat-label">Toplam İmha Kaydı (Log)</div>
+                <div class="stat-value">{{ stats.total_deletions }}</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row g-4">
+        <!-- SOL SÜTUN -->
+        <div class="col-lg-4">
+            <!-- Yeni Kişisel Veri Ekleme -->
+            <div class="card mb-4">
+                <div class="card-header">1. Yeni Kişisel Veri Kaydı Ekle</div>
+                <div class="card-body">
+                    <form action="{{ url_for('add_record') }}" method="POST">
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">Veri Sınıfı ve Politikası</label>
+                            <select name="category_id" class="form-select" required>
+                                {% for cat in categories %}
+                                    <option value="{{ cat.id }}">
+                                        {{ cat.name }} ({{ cat.retention_seconds | humanize_duration }} - {{ 'Silme' if cat.action_type == 'DELETE' else 'Anonimleştirme' }})
+                                    </option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">Veri Sahibi Adı Soyadı</label>
+                            <input type="text" name="owner_name" class="form-control" placeholder="Örn: Ahmet Yılmaz" required>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">Hassas Veri (T.C. / Telefon / E-posta)</label>
+                            <input type="text" name="sensitive_value" class="form-control" placeholder="Örn: 5551234567 veya ahmet@mail.com" required>
+                            <div class="form-text">Privacy by Design gereği tabloda otomatik maskelenir.</div>
+                        </div>
+                        <button type="submit" class="btn btn-primary w-100 fw-bold">Kişisel Veriyi Kaydet</button>
+                    </form>
+                </div>
+            </div>
+
+            <!-- Yeni Veri Sınıfı / Saklama Politikası Tanımlama -->
+            <div class="card">
+                <div class="card-header">2. Yeni Saklama ve İmha Politikası Tanımla</div>
+                <div class="card-body">
+                    <form action="{{ url_for('add_category') }}" method="POST">
+                        <div class="mb-2">
+                            <label class="form-label fw-bold">Veri Sınıfı Adı</label>
+                            <input type="text" name="name" class="form-control" placeholder="Örn: Kamera Kayıtları" required>
+                        </div>
+                        <div class="row g-2 mb-2">
+                            <div class="col-6">
+                                <label class="form-label fw-bold">Saklama Süresi</label>
+                                <input type="number" name="duration_value" class="form-control" value="45" required>
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label fw-bold">Birim</label>
+                                <select name="duration_unit" class="form-select">
+                                    <option value="seconds">Saniye (Demo)</option>
+                                    <option value="minutes">Dakika</option>
+                                    <option value="hours">Saat</option>
+                                    <option value="days">Gün</option>
+                                    <option value="years">Yıl</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label fw-bold">Süre Dolunca Uygulanacak İmha</label>
+                            <select name="action_type" class="form-select">
+                                <option value="DELETE">Kalıcı Silme (DELETE)</option>
+                                <option value="ANONYMIZE">Anonimleştirme (ANONYMIZE)</option>
+                            </select>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">Yasal Gerekçe / Açıklama</label>
+                            <input type="text" name="description" class="form-control" placeholder="Örn: KVKK Madde 7 gereği">
+                        </div>
+                        <button type="submit" class="btn btn-dark w-100 fw-bold">Politikayı Oluştur</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <!-- SAĞ SÜTUN -->
+        <div class="col-lg-8">
+
+            <!-- Kişisel Veri Envanteri -->
+            <div class="card mb-4">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <span>Kişisel Veri Envanteri (Maskelenmiş Görünüm)</span>
+                    <span class="badge bg-secondary">Toplam: {{ records|length }} kayıt</span>
+                </div>
+                <div class="table-responsive" style="max-height: 290px;">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Ref Kodu</th>
+                                <th>Veri Sınıfı</th>
+                                <th>Veri Sahibi</th>
+                                <th>Hassas Veri</th>
+                                <th>Bitiş Tarihi</th>
+                                <th>Kalan Süre</th>
+                                <th>Durum</th>
+                                <th>KVKK Md. 7</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for rec in records %}
+                            <tr class="{% if rec.is_expired %}table-danger{% endif %}">
+                                <td><span class="code-badge">{{ rec.record_code }}</span></td>
+                                <td>{{ rec.category_name }}</td>
+                                <td>{{ rec.masked_owner }}</td>
+                                <td class="font-monospace">{{ rec.masked_value }}</td>
+                                <td>{{ rec.expires_at }}</td>
+                                <td>
+                                    {% if rec.status == 'ANONYMIZED' %}
+                                        <span class="text-muted">-</span>
+                                    {% else %}
+                                        <span class="countdown-timer fw-bold text-primary"
+                                              data-expires="{{ rec.expires_at }}"
+                                              data-status="{{ rec.status }}">
+                                            {% if rec.is_expired %}
+                                                <span class="badge bg-danger">Süresi Doldu!</span>
+                                            {% else %}
+                                                {{ rec.remaining_seconds | humanize_duration }}
+                                            {% endif %}
+                                        </span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% if rec.status == 'ACTIVE' %}
+                                        <span class="badge bg-success">AKTİF</span>
+                                    {% else %}
+                                        <span class="badge bg-warning text-dark">ANONİM</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <form action="{{ url_for('delete_record_manual', record_id=rec.id) }}" method="POST">
+                                        <button type="submit" class="btn btn-outline-danger btn-sm">Talep İle Sil</button>
+                                    </form>
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="8" class="text-center text-muted py-3">Henüz kişisel veri kaydı eklenmedi.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Silme ve İmha Denetim Kayıtları (Audit Logs) -->
+            <div class="card mb-4">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <span>İmha ve Silme Kayıtları (Audit Trail - Kişisel Veri İçermez)</span>
+                    <a href="{{ url_for('export_logs_csv') }}" class="btn btn-outline-success btn-sm fw-bold">CSV Rapor İndir</a>
+                </div>
+                <div class="table-responsive" style="max-height: 240px;">
+                    <table class="table table-striped mb-0">
+                        <thead>
+                            <tr>
+                                <th>Log ID</th>
+                                <th>Silinen Kayıt Kodu</th>
+                                <th>Veri Sınıfı</th>
+                                <th>Uygulanan İşlem</th>
+                                <th>Gerekçe</th>
+                                <th>Tetikleyen</th>
+                                <th>İmha Zamanı</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for log in logs %}
+                            <tr>
+                                <td>#{{ log.id }}</td>
+                                <td><span class="code-badge">{{ log.record_code }}</span></td>
+                                <td>{{ log.category_name }}</td>
+                                <td>
+                                    {% if log.action_taken == 'PERMANENT_DELETE' %}
+                                        <span class="badge bg-danger">KALICI SİLME</span>
+                                    {% else %}
+                                        <span class="badge bg-warning text-dark">ANONİMLEŞTİRME</span>
+                                    {% endif %}
+                                </td>
+                                <td>{{ log.reason }}</td>
+                                <td><small class="fw-semibold">{{ log.executed_by }}</small></td>
+                                <td>{{ log.deleted_at }}</td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="7" class="text-center text-muted py-3">Henüz imha kaydı oluşmadı.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Tanımlı Saklama Politikaları -->
+            <div class="card">
+                <div class="card-header">Tanımlı Veri Sınıfları ve Saklama Politikaları</div>
+                <div class="table-responsive">
+                    <table class="table table-sm mb-0">
+                        <thead>
+                            <tr>
+                                <th>Veri Sınıfı</th>
+                                <th>Saklama Süresi</th>
+                                <th>İmha Yöntemi</th>
+                                <th>Açıklama</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for cat in categories %}
+                            <tr>
+                                <td class="fw-bold">{{ cat.name }}</td>
+                                <td><span class="badge bg-light text-dark border">{{ cat.retention_seconds | humanize_duration }}</span></td>
+                                <td>
+                                    <span class="badge {% if cat.action_type == 'DELETE' %}bg-danger{% else %}bg-info text-dark{% endif %}">
+                                        {{ cat.action_type }}
+                                    </span>
+                                </td>
+                                <td class="text-muted">{{ cat.description }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+        </div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+    const clockEl = document.getElementById("live-system-clock");
+    let currentSystemMs = new Date(clockEl.dataset.timestamp.replace(" ", "T")).getTime();
+
+    function formatDateTime(ms) {
+        const d = new Date(ms);
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
+               `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+
+    function formatRemaining(totalSec) {
+        if (totalSec < 60) return `${totalSec} sn`;
+        const days = Math.floor(totalSec / 86400);
+        const hours = Math.floor((totalSec % 86400) / 3600);
+        const mins = Math.floor((totalSec % 3600) / 60);
+        const secs = totalSec % 60;
+        if (days > 0) return `${days} gün ${hours} sa ${mins} dk`;
+        if (hours > 0) return `${hours} sa ${mins} dk ${secs} sn`;
+        return `${mins} dk ${secs} sn`;
+    }
+
+    function updateLiveClocks() {
+        currentSystemMs += 1000;
+        clockEl.textContent = formatDateTime(currentSystemMs);
+
+        document.querySelectorAll(".countdown-timer").forEach((el) => {
+            if (el.dataset.status !== "ACTIVE") return;
+
+            const expiresMs = new Date(el.dataset.expires.replace(" ", "T")).getTime();
+            const remainingSec = Math.floor((expiresMs - currentSystemMs) / 1000);
+            const row = el.closest("tr");
+
+            if (remainingSec <= 0) {
+                el.innerHTML = '<span class="badge bg-danger">Süresi Doldu!</span>';
+                if (row) row.classList.add("table-danger");
+            } else {
+                el.textContent = formatRemaining(remainingSec);
+                if (row) row.classList.remove("table-danger");
+            }
+        });
+    }
+
+    setInterval(updateLiveClocks, 1000);
+</script>
+</body>
+</html>

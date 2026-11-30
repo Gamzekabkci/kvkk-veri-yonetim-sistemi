@@ -1,0 +1,7 @@
+text
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+kvkk_guard.db
+.idea/
