@@ -8,6 +8,7 @@ from models.entities import (
     InvalidPersonalDataError,
     RecordNotFoundError,
 )
+from app import app
 
 
 @pytest.fixture
@@ -116,3 +117,51 @@ def test_manual_deletion_article_7(service):
 
     with pytest.raises(RecordNotFoundError):
         service.delete_record_on_request(rec_id)
+
+def test_import_records_from_api_endpoint(monkeypatch):
+    """Harici API veri aktarım rotasının seçilen kategoriye maskeli kayıt eklediğini doğrular."""
+    def mock_urlopen(*args, **kwargs):
+        raise OSError("Offline test ortamı")
+
+    monkeypatch.setattr("urllib.request.urlopen", mock_urlopen)
+
+    client = app.test_client()
+    categories = retention_service_for_test().get_all_categories() if "retention_service_for_test" in globals() else None
+
+    with app.app_context():
+        from app import retention_service
+        cats = retention_service.get_all_categories()
+        target_cat_id = cats[0].id
+        before_count = len(retention_service.get_all_records())
+
+        response = client.post(
+            "/records/import-api",
+            data={"category_id": target_cat_id, "count": 2},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        after_records = retention_service.get_all_records()
+        assert len(after_records) == before_count + 2
+
+
+def test_expired_record_manual_delete_logs_as_retention_expired(tmp_path):
+    """Süresi zaten dolmuş bir kayıt tekil butonla silinse dahi loga RETENTION_EXPIRED yazılmalıdır."""
+    from datetime import datetime, timedelta
+    from database.db_manager import DatabaseManager
+    from services.retention_service import RetentionService
+
+    db = DatabaseManager(str(tmp_path / "test_expired_manual.db"))
+    db.initialize_database()
+    service = RetentionService(db)
+
+    cat_id = service.create_category("Kısa Süreli Log", 10, "DELETE", "Test")
+    past_time = datetime.now() - timedelta(seconds=30)
+    service.add_personal_record(cat_id, "Caner Demir", "05321112233", created_at=past_time)
+
+    rec_id = service.get_all_records()[0]["id"]
+    was_expired = service.delete_record_on_request(rec_id, reference_time=datetime.now())
+
+    assert was_expired is True
+    logs = service.get_deletion_logs()
+    assert logs[0].reason == "RETENTION_EXPIRED"
+    assert logs[0].executed_by == "SYSTEM_SCHEDULER"

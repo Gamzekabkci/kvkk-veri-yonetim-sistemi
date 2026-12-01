@@ -1,5 +1,7 @@
 import csv
 import io
+import json
+import urllib.request
 from datetime import datetime, timedelta
 from flask import Flask, render_template, request, redirect, url_for, flash, Response
 from config import Config
@@ -88,11 +90,22 @@ def add_category():
         retention_seconds = duration_value * unit_multipliers.get(duration_unit, 1)
 
         retention_service.create_category(name, retention_seconds, action_type, description)
-        flash(f"'{name}' veri sınıfı ve politikası başarıyla oluşturuldu.", "success")
+        flash(f"'{name}' veri sınıfı ve politikası oluşturuldu.", "success")
     except ValueError:
-        flash("Hata: Saklama süresi geçerli bir tam sayı olmalıdır.", "danger")
+        flash("Saklama süresi geçerli bir tam sayı olmalıdır.", "danger")
     except KVKKError as err:
         flash(f"Politika Hatası: {err}", "danger")
+
+    return redirect(url_for("index"))
+
+
+@app.route("/categories/delete/<int:category_id>", methods=["POST"])
+def delete_category(category_id: int):
+    try:
+        deleted_name = retention_service.delete_category(category_id)
+        flash(f"'{deleted_name}' politikası sistemden kaldırıldı.", "warning")
+    except KVKKError as err:
+        flash(str(err), "danger")
 
     return redirect(url_for("index"))
 
@@ -111,11 +124,62 @@ def add_record():
             sensitive_value=sensitive_value,
             created_at=current_time,
         )
-        flash(f"Kişisel veri kaydedildi. Denetim Referans Kodu: {record_code}", "success")
+        flash(f"Kişisel veri kaydedildi ({record_code}).", "success")
     except ValueError:
-        flash("Hata: Geçerli bir veri sınıfı seçilmelidir.", "danger")
+        flash("Geçerli bir veri sınıfı seçilmelidir.", "danger")
     except KVKKError as err:
         flash(f"Veri Kayıt Hatası: {err}", "danger")
+
+    return redirect(url_for("index"))
+
+
+@app.route("/records/import-api", methods=["POST"])
+def import_records_from_api():
+    """Dış sistem (REST API) entegrasyonunu simüle ederek seçilen veri sınıfına otomatik kayıt çeker."""
+    try:
+        category_id = int(request.form.get("category_id", 0))
+        count = int(request.form.get("count", 3))
+        count = max(1, min(count, 10))
+    except ValueError:
+        flash("Geçerli bir veri sınıfı seçilmelidir.", "danger")
+        return redirect(url_for("index"))
+
+    fetched_users = []
+    source_label = "Harici API"
+    try:
+        url = f"https://randomuser.me/api/?results={count}&inc=name,email"
+        req = urllib.request.Request(url, headers={"User-Agent": "KVKK-Guard/1.0"})
+        with urllib.request.urlopen(req, timeout=4) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+            for item in payload.get("results", []):
+                full_name = f"{item['name']['first']} {item['name']['last']}"
+                email = item["email"]
+                fetched_users.append((full_name, email))
+    except Exception:
+        source_label = "CRM Simülasyon Akışı"
+        fallback_pool = [
+            ("Zeynep Arslan", "zeynep.arslan@ornek.com"),
+            ("Burak Çelik", "05324567890"),
+            ("Selin Yıldız", "selin.yildiz@ornek.com"),
+            ("Emre Şahin", "05419876543"),
+            ("Deniz Aydın", "deniz.aydin@ornek.com"),
+        ]
+        fetched_users = fallback_pool[:count]
+
+    current_time = get_current_system_time()
+    added_count = 0
+    try:
+        for owner_name, sensitive_value in fetched_users:
+            retention_service.add_personal_record(
+                category_id=category_id,
+                owner_name=owner_name,
+                sensitive_value=sensitive_value,
+                created_at=current_time,
+            )
+            added_count += 1
+        flash(f"{source_label} üzerinden {added_count} kayıt otomatik aktarıldı.", "success")
+    except KVKKError as err:
+        flash(f"API Aktarım Hatası: {err}", "danger")
 
     return redirect(url_for("index"))
 
@@ -129,8 +193,7 @@ def run_policies():
         flash("Saklama süresi dolmuş aktif kayıt bulunamadı.", "info")
     else:
         flash(
-            f"Otomatik İmha Tamamlandı: {summary['deleted']} kayıt kalıcı silindi, "
-            f"{summary['anonymized']} kayıt anonimleştirildi.",
+            f"Otomatik İmha: {summary['deleted']} silindi, {summary['anonymized']} anonimleştirildi.",
             "warning",
         )
     return redirect(url_for("index"))
@@ -139,8 +202,12 @@ def run_policies():
 @app.route("/records/delete/<int:record_id>", methods=["POST"])
 def delete_record_manual(record_id: int):
     try:
-        retention_service.delete_record_on_request(record_id)
-        flash("KVKK Madde 7 (Unutulma Hakkı) kapsamında kayıt derhal imha edildi ve loglandı.", "warning")
+        current_time = get_current_system_time()
+        was_expired = retention_service.delete_record_on_request(record_id, reference_time=current_time)
+        if was_expired:
+            flash("Süresi dolmuş kayıt saklama politikası kapsamında imha edildi.", "warning")
+        else:
+            flash("KVKK Madde 7 kapsamında kayıt derhal imha edildi.", "warning")
     except KVKKError as err:
         flash(f"İmha Hatası: {err}", "danger")
 
@@ -159,9 +226,9 @@ def simulate_time():
         try:
             add_seconds = int(request.form.get("seconds", 0))
             simulated_offset_seconds += add_seconds
-            flash(f"Demo Simülasyonu: Sistem saati {humanize_duration(add_seconds)} ileri alındı.", "info")
+            flash(f"Sistem saati {humanize_duration(add_seconds)} ileri alındı.", "info")
         except ValueError:
-            flash("Hata: Geçersiz zaman simülasyonu değeri.", "danger")
+            flash("Geçersiz zaman simülasyonu değeri.", "danger")
 
     return redirect(url_for("index"))
 

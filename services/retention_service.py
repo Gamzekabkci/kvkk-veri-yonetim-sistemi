@@ -46,6 +46,27 @@ class RetentionService:
         except Exception as exc:
             raise InvalidRetentionPolicyError(f"Veri sınıfı oluşturulamadı (aynı isim mevcut olabilir): {exc}")
 
+    def delete_category(self, category_id: int) -> str:
+        """İçinde kayıt bulunmayan bir veri sınıfını / politikasını siler."""
+        with self.db.get_connection() as conn:
+            cat = conn.execute("SELECT id, name FROM data_categories WHERE id = ?", (category_id,)).fetchone()
+            if not cat:
+                raise RecordNotFoundError(f"ID={category_id} olan veri sınıfı bulunamadı.")
+
+            record_count = conn.execute(
+                "SELECT COUNT(*) FROM personal_data_records WHERE category_id = ?",
+                (category_id,),
+            ).fetchone()[0]
+
+            if record_count > 0:
+                raise InvalidRetentionPolicyError(
+                    f"'{cat['name']}' kategorisine bağlı {record_count} adet kayıt bulunduğu için politika silinemez."
+                )
+
+            conn.execute("DELETE FROM data_categories WHERE id = ?", (category_id,))
+            conn.commit()
+            return cat["name"]
+
     def get_all_categories(self) -> List[DataCategory]:
         with self.db.get_connection() as conn:
             rows = conn.execute("SELECT * FROM data_categories ORDER BY id ASC").fetchall()
@@ -123,7 +144,6 @@ class RetentionService:
             remaining = int((exp_dt - now).total_seconds())
             item["remaining_seconds"] = max(0, remaining)
             item["is_expired"] = remaining <= 0 and item["status"] == "ACTIVE"
-            # Privacy by Design: Arayüze her zaman maskelenmiş değer gönderilir
             item["masked_owner"] = mask_name(item["owner_name"])
             item["masked_value"] = mask_sensitive_value(item["sensitive_value"])
             result.append(item)
@@ -163,7 +183,6 @@ class RetentionService:
                     action_taken = "ANONYMIZATION"
                     anonymized_count += 1
 
-                # Silme / İmha Kaydı (Kişisel veri içermez!)
                 conn.execute("""
                     INSERT INTO deletion_logs
                     (record_code, category_name, action_taken, reason, executed_by, deleted_at)
@@ -179,11 +198,14 @@ class RetentionService:
         }
 
     # --- KVKK Madde 7: Unutulma Hakkı (Talep Üzerine Manuel İmha) ---
-    def delete_record_on_request(self, record_id: int) -> None:
-        now_str = datetime.now().strftime(TIME_FORMAT)
+    def delete_record_on_request(self, record_id: int, reference_time: Optional[datetime] = None) -> bool:
+        """Kaydı imha eder. Süresi zaten dolmuşsa RETENTION_EXPIRED / SYSTEM_SCHEDULER olarak loglar."""
+        now = reference_time or datetime.now()
+        now_str = now.strftime(TIME_FORMAT)
+
         with self.db.get_connection() as conn:
             row = conn.execute("""
-                SELECT r.id, r.record_code, c.name AS category_name
+                SELECT r.id, r.record_code, r.status, r.expires_at, c.name AS category_name
                 FROM personal_data_records r
                 JOIN data_categories c ON r.category_id = c.id
                 WHERE r.id = ?
@@ -192,13 +214,20 @@ class RetentionService:
             if not row:
                 raise RecordNotFoundError(f"ID={record_id} olan kişisel veri kaydı bulunamadı.")
 
+            exp_dt = datetime.strptime(row["expires_at"], TIME_FORMAT)
+            is_already_expired = (exp_dt <= now) and (row["status"] == "ACTIVE")
+
+            reason = "RETENTION_EXPIRED" if is_already_expired else "USER_REQUEST_ART7"
+            executed_by = "SYSTEM_SCHEDULER" if is_already_expired else "ADMIN_MANUAL"
+
             conn.execute("DELETE FROM personal_data_records WHERE id = ?", (record_id,))
             conn.execute("""
                 INSERT INTO deletion_logs
                 (record_code, category_name, action_taken, reason, executed_by, deleted_at)
-                VALUES (?, ?, 'PERMANENT_DELETE', 'USER_REQUEST_ART7', 'ADMIN_MANUAL', ?)
-            """, (row["record_code"], row["category_name"], now_str))
+                VALUES (?, ?, 'PERMANENT_DELETE', ?, ?, ?)
+            """, (row["record_code"], row["category_name"], reason, executed_by, now_str))
             conn.commit()
+            return is_already_expired
 
     # --- Denetim Kayıtları (Audit Logs) ve İstatistikler ---
     def get_deletion_logs(self) -> List[DeletionLog]:
